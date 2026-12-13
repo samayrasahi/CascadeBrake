@@ -6,7 +6,7 @@ I'm pursuing an M.Tech in AI and machine learning at Lovely Professional Univers
 
 The part that interests me most is deciding **when to interrupt**. In electronics, a detector that trips too often can make a system hard to use. Here, every unnecessary interruption could mean another model call, a longer wait, or even a correct answer being thrown away.
 
-This repository is my research notebook for that question. The two pilot runs below show why training was postponed.
+This repository is my research notebook for that question. The two pilot runs below were set up. They show why the first attempt stopped before training.
 
 ## One answer that changed
 
