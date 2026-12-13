@@ -1,14 +1,73 @@
 """Replay paired peer suggestions and compare review strategies."""
 
+import math
+import zipfile
 from pathlib import Path
 
 import numpy as np
 
+MAX_BYTES = 128 * 1024 * 1024
+FIELDS = {
+    "family": "U",
+    "truth": "iu",
+    "solo": "iu",
+    "peer": "iu",
+    "answer": "iu",
+    "margin": "f",
+    "x": "f",
+    "model": "U",
+    "layer": "iu",
+    "team": "b",
+}
+
+
+def read_arrays(path):
+    """Bound the archive and check array sizes before NumPy allocates memory."""
+    with Path(path).open("rb") as source:
+        if source.seek(0, 2) > MAX_BYTES:
+            raise ValueError("Archive exceeds 128 MiB")
+        with zipfile.ZipFile(source) as archive:
+            names = archive.namelist()
+            expected = {key + ".npy" for key in FIELDS}
+            if len(names) != len(set(names)) or set(names) not in (
+                expected,
+                expected - {"team.npy"},
+            ):
+                raise ValueError("Unexpected or duplicate archive fields")
+            if sum(item.file_size for item in archive.infolist()) > MAX_BYTES:
+                raise ValueError("Expanded archive exceeds 128 MiB")
+            for item in archive.infolist():
+                key = item.filename[:-4]
+                with archive.open(item) as stream:
+                    if np.lib.format.read_magic(stream) != (1, 0):
+                        raise ValueError("Expected NPY version 1.0")
+                    shape, _, dtype = np.lib.format.read_array_header_1_0(
+                        stream, max_header_size=1024
+                    )
+                    rank = (
+                        2
+                        if key == "x"
+                        else (0 if key in {"model", "layer", "team"} else 1)
+                    )
+                    if (
+                        dtype.kind not in FIELDS[key]
+                        or not 0 < dtype.itemsize <= 1024
+                        or len(shape) != rank
+                        or any(d <= 0 or d > 1000000 for d in shape)
+                        or math.prod(shape) * dtype.itemsize
+                        != item.file_size - stream.tell()
+                    ):
+                        raise ValueError(f"Invalid shape or dtype for {key}")
+        source.seek(0)
+        with np.load(source, allow_pickle=False) as archive:
+            return {name: archive[name] for name in archive.files}
+
 
 def load_run(path):
     """An A/B pair must refer to the same control and answer key."""
-    with np.load(path, allow_pickle=False) as archive:
-        data = {name: archive[name] for name in archive.files}
+    data = read_arrays(path)
+    if not np.isin(data["family"], ["list", "string", "sum"]).all():
+        raise ValueError("Unknown problem family")
     n = len(data["peer"])
     if n == 0 or n % 2 or not np.array_equal(data["peer"], np.tile([0, 1], n // 2)):
         raise ValueError("Expected one A row and one B row per problem")

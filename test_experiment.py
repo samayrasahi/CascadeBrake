@@ -75,3 +75,27 @@ class Tests(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()) as log:
             evaluate(load_run("team.npz"))
         self.assertIn("Comparison skipped", log.getvalue())
+
+    def test_archive_rejects_unexpected_arrays_and_object_data(self):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "invalid.npz"
+            data = load_run("team.npz")
+            np.savez(path, **data, extra=1)
+            with self.assertRaisesRegex(ValueError, "archive fields"):
+                load_run(path)
+            data["x"] = np.array([[None]], dtype=object)
+            np.savez(path, **data)
+            with self.assertRaisesRegex(ValueError, "dtype"):
+                load_run(path)
+
+    def test_archive_size_limit(self):
+        from unittest.mock import patch
+
+        with (
+            patch("analysis_probe.MAX_BYTES", 100),
+            self.assertRaisesRegex(ValueError, "exceeds"),
+        ):
+            load_run("team.npz")

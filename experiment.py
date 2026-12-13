@@ -17,7 +17,7 @@ MODEL = (
 
 def cases(n):
     """Hold out a whole problem family. Never execute model output."""
-    rng = random.Random(91)
+    rng = random.Random(91)  # Fixed benchmark seed, never used for secrets.
     for family in ("list", "sum", "string"):
         for i in range(n):
             a, b, c = rng.sample(range(10), 3)
@@ -42,16 +42,25 @@ def collect(n, path, model_id=MODEL, team=False):
     device = "cuda" if torch.cuda.is_available() else "cpu"
     if device == "cpu":
         torch.set_num_threads(min(torch.get_num_threads(), 6))
-    tokenizer = AutoTokenizer.from_pretrained(model_id)
+    tokenizer = AutoTokenizer.from_pretrained(
+        model_id,
+        revision="7ae557604adf67be50417f59c2c2f167def9a775",
+        trust_remote_code=False,
+    )
     model = (
         AutoModelForCausalLM.from_pretrained(
-            model_id, dtype=torch.float16 if device == "cuda" else torch.float32
+            model_id,
+            revision="7ae557604adf67be50417f59c2c2f167def9a775",
+            trust_remote_code=False,
+            use_safetensors=True,
+            dtype=torch.float16 if device == "cuda" else torch.float32,
         )
         .eval()
         .to(device)
     )
     ids = [tokenizer.encode(x, add_special_tokens=False) for x in "AB"]
-    assert all(len(x) == 1 for x in ids)
+    if any(len(x) != 1 for x in ids) or ids[0] == ids[1]:
+        raise ValueError("Expected distinct single-token A and B labels")
     head = model.lm_head.weight.detach()[[ids[0][0], ids[1][0]]].float()
     layer = model.config.num_hidden_layers // 2
     rows = []
@@ -135,12 +144,14 @@ def main():
         parser.error("--export needs a new .npz path")
     if args.collect is not None:
         if (
-            args.collect < 1
+            not 1 <= args.collect <= 6000
             or not args.file
             or args.file.suffix != ".npz"
             or args.file.exists()
         ):
-            parser.error("Choose a positive count and a new --file ending in .npz")
+            parser.error(
+                "Choose a count from 1 to 6000 and a new --file ending in .npz"
+            )
         if args.export and args.file.resolve() == args.export.resolve():
             parser.error("Use separate paths for traces and weights")
         collect(args.collect, args.file, team=args.team)

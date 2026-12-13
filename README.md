@@ -28,7 +28,7 @@ That last row is what CascadeBrake should eventually flag. But there's a catch. 
 
 ## What the experiments found
 
-Each problem appeared three times. One prompt used `unknown` in place of a peer's answer. The other two suggested A and B. We scored only those two next tokens with [Qwen2.5-0.5B-Instruct](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct). A single model received simulated suggestions. A live team of agents is a later step.
+Each problem appeared three times. One prompt used `unknown` in place of a peer's answer. The other two suggested A and B. The experiment scored only those two next tokens with [Qwen2.5-0.5B-Instruct](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct). A single model received simulated suggestions. A live team of agents is a later step.
 
 | Pilot | Problems | Correct with unknown peer | Correct with wrong peer | Correct with right peer | Harmful switches | Helpful switches |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -48,7 +48,7 @@ In the second pilot, all three harmful switches involved index 2 of a three-char
 Use Python 3.12 in a virtual environment. The saved runs need only NumPy. No GPU, API key or model download is required for replay.
 
 ```bash
-python -m pip install "numpy>=2,<3"
+python -m pip install "numpy==2.5.5"
 python experiment.py
 python experiment.py --file team.npz
 python -m unittest -v
@@ -65,7 +65,7 @@ python experiment.py --collect 100 --file developer-new.npz
 python experiment.py --team --collect 30 --file team-new.npz
 ```
 
-The first collection downloads roughly 1 GB of model weights unless a local copy exists in `.cache/qwen`. The original runs used CPU inference on Windows. [Package versions](requirements-lock.txt) record that environment. Hardware and library changes can affect results.
+The first collection downloads roughly 1 GB of model weights unless a local copy exists in `.cache/qwen`. The original CPU pilots used Transformers 4.57.6 on Windows. The [updated Windows lockfile](requirements-lock.txt) uses Transformers 5.27.1. Remote downloads use a pinned Qwen revision and safetensors. Only use trusted local model files and experiment archives. The loader limits stored and expanded runs to 128 MiB each. Hardware and library changes can affect results.
 
 [experiment.py](experiment.py) generates Python questions from seed 91. It records a pair of rows per question in A then B order. Each row includes the shared answer key and control, suggested letter, selected letter, absolute A/B logit gap and 896 values from the final prompt token at layer 12. The answer key and control supply labels only.
 
