@@ -1,0 +1,8 @@
+.venv/
+__pycache__/
+*.npz
+.cache/
+!traces.npz
+!team.npz
+.ruff_cache/
+.env

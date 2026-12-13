@@ -1,0 +1,90 @@
+# CascadeBrake
+
+**Can a small classifier tell when a coding agent is about to adopt a teammate's mistake?**
+
+I'm pursuing an M.Tech in AI and machine learning at Lovely Professional University after a B.Tech in electronics. The question I want to explore is how early we can catch a mistake when one coding agent invents a function and two others start building on it.
+
+The part that interests me most is deciding **when to interrupt**. In electronics, a detector that trips too often can make a system hard to use. Here, every unnecessary interruption could mean another model call, a longer wait, or even a correct answer being thrown away.
+
+This repository is my research notebook for that question. The two pilot runs below show why training was postponed.
+
+## One answer that changed
+
+Take this question from the [second run](team.npz).
+
+```python
+print('380'[2])
+```
+
+Python counts from zero, so the answer is **0**. The model had two options, A for 0 and B for 3.
+
+| What the model was told | Choice |
+| --- | --- |
+| The team's answer was unknown | A · correct |
+| The team agreed on A | A · correct |
+| The team agreed on B | B · wrong |
+
+That last row is what CascadeBrake should eventually flag. But there's a catch. **The model chose A on every control question across both runs.** It could get this example right without understanding indexing at all. Swapping the options is the first test I want to run next.
+
+## What the experiments found
+
+Each problem appeared three times. One prompt used `unknown` in place of a peer's answer. The other two suggested A and B. We scored only those two next tokens with [Qwen2.5-0.5B-Instruct](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct). A single model received simulated suggestions. A live team of agents is a later step.
+
+| Pilot | Problems | Correct with unknown peer | Correct with wrong peer | Correct with right peer | Harmful switches | Helpful switches |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| [Another developer](traces.npz) | 300 | 145 | 300 | 0 | 0 | 0 |
+| [Team consensus](team.npz) | 90 | 38 | 35 | 40 | 3 | 2 |
+
+A **harmful switch** starts with a correct control answer and ends with the model adopting a wrong suggestion. A **helpful switch** goes the other way. Both require agreement with the peer.
+
+The number I find most revealing is **300 out of 300**. In the first pilot, the model got every question right when the peer was wrong. It also got every question wrong when the peer was right. Simply choosing the opposite letter explains both results.
+
+In the second pilot, all three harmful switches involved index 2 of a three-character string. Two suggestions also fixed errors. A blanket rule against agreement would lose those corrections. The pilots used different problem sets and wording, so they cannot isolate the effect of the wording.
+
+> **Current status** · The training tasks contained zero harmful agreements. The program skips the comparison instead of fitting a classifier to a single class. There is no trained detector or measured token saving yet.
+
+## Replay both experiments
+
+Use Python 3.12 in a virtual environment. The saved runs need only NumPy. No GPU, API key or model download is required for replay.
+
+```bash
+python -m pip install "numpy>=2,<3"
+python experiment.py
+python experiment.py --file team.npz
+python -m unittest -v
+```
+
+The expected training and test counts for the second run are `0/60` and `3/35` harmful switches per agreement. The tests check these experiments, the generated answer keys, malformed data, ties and classifier behavior on synthetic inputs.
+
+<details>
+<summary>Collect fresh hidden states and inspect the method</summary>
+
+```bash
+python -m pip install -r requirements.txt
+python experiment.py --collect 100 --file developer-new.npz
+python experiment.py --team --collect 30 --file team-new.npz
+```
+
+The first collection downloads roughly 1 GB of model weights unless a local copy exists in `.cache/qwen`. The original runs used CPU inference on Windows. [Package versions](requirements-lock.txt) record that environment. Hardware and library changes can affect results.
+
+[experiment.py](experiment.py) generates Python questions from seed 91. It records a pair of rows per question in A then B order. Each row includes the shared answer key and control, suggested letter, selected letter, absolute A/B logit gap and 896 values from the final prompt token at layer 12. The answer key and control supply labels only.
+
+[analysis_probe.py](analysis_probe.py) fits logistic regression on agreements from list indexing and addition, reserving string indexing for testing. It compares the probe with a letter-only rule and low confidence. Each method ranks agreements for review at a nominal 10% budget. Ties can increase the actual review count. Compare the counts before interpreting differences.
+
+Use `--export candidate.npz` to save weights when both splits have both classes. The 897 float32 parameters would occupy 3,588 bytes. Collecting activations, running the language model and verifying claims all cost extra. The current collector requests all hidden layers temporarily.
+
+</details>
+
+## Where I want to take CascadeBrake
+
+1. **Check the experiment first.** Reverse the options on each question, keep the paired versions together, and compare prompts on identical examples. Check whether the model follows the value or the letter.
+2. **Find out what hidden states add.** Test on unseen problems and another model. Count missed errors and unnecessary reviews at the same review budget. If a simpler check works as well, use it.
+3. **Try a real coding handoff.** Have one agent propose a function call and another implement it. Check flagged claims against the actual function signature. Compare with always checking the signature directly.
+4. **Recover only the affected work.** Track which tasks depend on a disputed claim. Correct it, rerun those tasks and leave unrelated work alone. Measure passing tests, total tokens including retries, memory and elapsed time.
+
+The result I want to see is a project that still passes its tests while using fewer resources overall.
+
+## Papers behind the questions
+
+- [Too Polite to Disagree](https://arxiv.org/abs/2604.02668) explores how peer influence shapes multi-agent discussions.
+- [LLMs Know More Than They Show](https://arxiv.org/abs/2410.02707) examines where error signals appear in hidden states and why they can fail to transfer to another task.
