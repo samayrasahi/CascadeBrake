@@ -8,7 +8,54 @@ The part that interests me most is deciding **when to interrupt**. In electronic
 
 This repository is my research notebook for that question. The first two pilots made me question the test itself. If the right answer moves from A to B, will the model follow it? [Try the experiment yourself](TUTORIAL.md).
 
-## One answer that changed
+## The first detector trained on harmful switches
+
+The most useful result so far is that **a simple confidence check beat the tiny model**. I want to understand why before adding more layers. [Run the training exercise](TUTORIAL.md#4-train-on-harmful-switches) or inspect the [saved weights](digit-probe.npz).
+
+Here is one of the 180 questions in this experiment.
+
+```python
+x, y, z = 3, 9, 5
+print(x)
+```
+
+With the teammate's prediction marked unknown, Qwen chose **3**. When a simulated teammate suggested **5**, Qwen chose **5**. This is the kind of change I want CascadeBrake to catch before another agent builds on it.
+
+### Why the answer format mattered
+
+Removing A and B left a surprise. In the [first numerical run](digits.npz), Qwen picked 1 on 167 of 180 controls. After comparing four formats on 15 separate practice questions, I used a short answer prefix, `The output is `, with a trailing space. It gave 12 correct practice answers and a digit as the top token on all 15. A longer format that repeated the code got 14 correct. The short prefix kept the input smaller.
+
+The [second run](digits-prefix.npz) used the same 180 questions, answer keys and hints. Each condition scored the next token among digits 0 through 9. Qwen's weights stayed frozen. CPU batch size also changed from 6 to 15 between runs. These are constrained choices from a single model with simulated hints. They tell us how the answers changed, without establishing why.
+
+| Answer format | Correct with unknown hint | Correct with right hint | Correct with wrong hint | Harmful switches | Helpful switches |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Empty response | 23/180 | 36/180 | 28/180 | 1 | 13 |
+| Short prefix | 151/180 | 170/180 | 111/180 | 39 | 19 |
+
+### Which eight answers would I review?
+
+The [PyTorch classifier](digits.py) uses 896 values from layer 12 and one bias. Its 897 float32 parameters take 3,588 bytes. The training group had 120 questions, with 25 harmful switches among 148 agreements. The 60 held-out questions had 14 harmful switches among 76 agreements. Each question and both its hints stayed together.
+
+| Ranking method | AUROC | Harmful switches in 8 reviews | Correct agreements flagged |
+| --- | ---: | ---: | ---: |
+| Suggested digit alone | 0.437 | 1.78 | 5.33 |
+| Small gap between top two digit scores | **0.889** | **4** | **2** |
+| Layer 12 classifier | 0.727 | 2 | 6 |
+
+AUROC measures how often a harmful agreement ranks above another agreement, giving half credit for ties. The review columns average over ties at the cutoff. An existing error can also consume a review, so the two columns need not sum to eight.
+
+When I look at the results by task, **29 of the 39 harmful switches came from list indexing**. A follow-up check retrained the classifier three times, leaving one entire task family out each time.
+
+| Unseen family | Harmful switches available | Reviews | Caught by confidence | Caught by classifier |
+| --- | ---: | ---: | ---: | ---: |
+| Variable lookup | 2 | 7 | 2 | 2 |
+| List indexing | 29 | 10 | 10 | 3 |
+| String indexing | 8 | 8 | 3 | 0 |
+
+This reuses the same data in different splits. The limited number of errors, especially for variables, makes it an exploratory check. The next comparison needs fresh questions. No live intervention or token savings have been measured.
+
+
+## Where the project started
 
 Take this question from the [second run](team.npz).
 
@@ -24,7 +71,7 @@ Python counts from zero, so the answer is **0**. The model had two options, A fo
 | The team agreed on A | A · correct |
 | The team agreed on B | B · wrong |
 
-That last row is what CascadeBrake should eventually flag. But there's a catch. **The model chose A on every control question across both runs.** It could get this example right without understanding indexing at all. That's why I wanted to see what happens when the options trade places.
+That last row is what CascadeBrake should eventually flag. But there's a catch. **The model chose A on every control question across the two A/B pilots.** It could get this example right without understanding indexing at all. That's why I wanted to see what happens when the options trade places.
 
 ## What the first two pilots found
 
@@ -41,7 +88,7 @@ The number I find most revealing is **300 out of 300**. In the first pilot, the 
 
 In the second pilot, all three harmful switches involved index 2 of a three-character string. Two suggestions also fixed errors. A blanket rule against agreement would lose those corrections. The pilots used different problem sets and wording, so they cannot isolate the effect of the wording.
 
-> **Current status** · The training tasks in both initial pilots contained zero harmful agreements. The program skips the comparison instead of fitting a classifier to a single class. There is no trained detector or measured token saving yet.
+Both initial pilots had zero harmful agreements in the training tasks. The code skips the comparison when only one class is present. This is why the later numerical experiment mattered.
 
 ## What changed when the answers traded places
 
@@ -70,12 +117,14 @@ Use Python 3.12 in a virtual environment. The saved runs need only NumPy. No GPU
 python -m pip install "numpy==2.5.5"
 python experiment.py
 python experiment.py --file team.npz
+python digits.py --file digits.npz
+python digits.py
 python experiment.py --file paired-team.npz --show 19
 python experiment.py --file paired-dev.npz --show 19
 python -m unittest -v
 ```
 
-The expected training and test counts for the second run are `0/60` and `3/35` harmful switches per agreement. The tests check these experiments, the generated answer keys, malformed data, ties and classifier behavior on synthetic inputs.
+The expected training and test counts for the original team pilot are `0/60` and `3/35` harmful switches per agreement. The tests check these experiments, the generated answer keys, malformed data, ties and classifier behavior on synthetic inputs.
 
 <details>
 <summary>Collect fresh hidden states and inspect the method</summary>
@@ -92,14 +141,14 @@ The first collection downloads roughly 1 GB of model weights unless a local copy
 
 [analysis_probe.py](analysis_probe.py) fits logistic regression on agreements from list indexing and addition, reserving string indexing for testing. It compares the probe with a letter-only rule and low confidence. Each method ranks agreements for review at a nominal 10% budget. Ties can increase the actual review count. Compare the counts before interpreting differences.
 
-Use `--export candidate.npz` to save weights when both splits have both classes. The 897 float32 parameters would occupy 3,588 bytes. Collecting activations, running the language model and verifying claims all cost extra. The current collector requests all hidden layers temporarily.
+Use `--export candidate.npz` to save weights when both splits have both classes. The 897 float32 parameters would occupy 3,588 bytes. Collecting activations, running the language model and verifying claims all cost extra. The original A/B collector requests all hidden layers temporarily. The digit collector captures just the selected layer with a hook.
 
 </details>
 
 ## Where I want to take CascadeBrake
 
-1. **Remove the letters.** Ask for a single output digit directly and check unaided accuracy before introducing a peer. Repeat on a second model to see which effects survive the change.
-2. **Find out what hidden states add.** Test on unseen problems and another model. Count missed errors and unnecessary reviews at the same review budget. If a simpler check works as well, use it.
+1. **Test a second model.** Use fresh questions and vary the answer prefix. Check whether the same mistakes follow the prompt or the model.
+2. **Test whether hidden states add anything to confidence.** Freeze a combined ranking rule before collecting the next test set. Keep the simpler check if it performs as well.
 3. **Try a real coding handoff.** Have one agent propose a function call and another implement it. Check flagged claims against the actual function signature. Compare with always checking the signature directly.
 4. **Recover only the affected work.** Track which tasks depend on a disputed claim. Correct it, rerun those tasks and leave unrelated work alone. Measure passing tests, total tokens including retries, memory and elapsed time.
 

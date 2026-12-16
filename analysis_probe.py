@@ -22,15 +22,15 @@ FIELDS = {
 }
 
 
-def read_arrays(path):
+def read_arrays(path, *, fields=FIELDS, matrices=("x",), optional=("team", "paired")):
     """Bound the archive and check array sizes before NumPy allocates memory."""
     with Path(path).open("rb") as source:
         if source.seek(0, 2) > MAX_BYTES:
             raise ValueError("Archive exceeds 128 MiB")
         with zipfile.ZipFile(source) as archive:
             names = archive.namelist()
-            expected = {key + ".npy" for key in FIELDS}
-            required = expected - {"team.npy", "paired.npy"}
+            expected = {key + ".npy" for key in fields}
+            required = expected - {key + ".npy" for key in optional}
             if len(names) != len(set(names)) or not required <= set(names) <= expected:
                 raise ValueError("Unexpected or duplicate archive fields")
             if sum(item.file_size for item in archive.infolist()) > MAX_BYTES:
@@ -45,11 +45,11 @@ def read_arrays(path):
                     )
                     rank = (
                         2
-                        if key == "x"
+                        if key in matrices
                         else (0 if key in {"model", "layer", "team", "paired"} else 1)
                     )
                     if (
-                        dtype.kind not in FIELDS[key]
+                        dtype.kind not in fields[key]
                         or not 0 < dtype.itemsize <= 1024
                         or len(shape) != rank
                         or any(d <= 0 or d > 1000000 for d in shape)

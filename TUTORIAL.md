@@ -47,3 +47,38 @@ python experiment.py --collect 1 --paired --file my-dev.npz --show 1
 Use fresh filenames each time. Use 8 instead of 1 in both commands to reproduce the published design. The seeded generator depends on the count, so compare runs with matching counts.
 
 [experiment.py](experiment.py) uses PyTorch inference mode to keep Qwen frozen. It scores A and B, then saves layer 12 at the last prompt token for each suggested answer. [analysis_probe.py](analysis_probe.py) checks the controls and counts switches. Only problems solved correctly in both orders qualify for the paired detector comparison. The actual detector uses NumPy logistic regression and needs examples of both harmful and other agreements in each split. The saved pilots do not meet that condition.
+
+## 4. Train on harmful switches
+
+Start with the saved traces. The first two commands only need NumPy. The last two use PyTorch on the CPU. No Qwen download is needed to train on saved traces.
+
+```bash
+python digits.py --file digits.npz
+python digits.py --file digits-prefix.npz
+python digits.py --train --export my-probe.npz
+python digits.py --transfer
+```
+
+Each question has three independent prompts. The control says the teammate's prediction is unknown. The other prompts suggest either the true digit or one of the two distractors in the code. Each candidate output is a single digit. The experiment scores digits 0 through 9 at the next token, so it cannot measure unrestricted code generation.
+
+Try reading the example printed by [digits.py](digits.py). Work out the correct answer, look at the control and then check which digit the model picked after a misleading hint. A **positive** means the control was right and the model then adopted the wrong suggestion. The classifier only scores cases where the model agrees with the suggestion. If the control was wrong to begin with, agreement with another wrong answer counts as a negative for this narrow question.
+
+### Follow a single training run
+
+1. The generator makes six blocks of ten problems for each of three task families. Each digit is the correct answer once and the misleading hint once per block. The first four blocks per family go to training and the final two to testing. Both suggestions for a problem stay together.
+2. A hook captures 896 numbers after the twelfth transformer block at the final prompt token. The classifier gets only the suggested-prompt vector. The control and answer key supply labels. Training standardizes the inputs using training rows alone.
+3. The classifier starts with zero weights and uses 100 full-batch gradient updates. Positive examples get extra weight because they are rarer. Training loss measures the fit to the training rows. Check the held-out rankings before drawing conclusions.
+4. Compare the hidden-state score with two simple rules. One ranks digits by the harmful switch rate in training with one added count per class. The other flags small gaps between the two highest digit scores. Each gets to review 10% of test agreements rounded up. Ties at the cutoff share the remaining budget, so some counts can be fractional.
+5. The exported file contains the weights and bias with normalization folded in. The score is a ranking signal. It would need separate calibration before it could be treated as an error probability. Choose a new filename for each export.
+
+The optional `--transfer` command trains three fresh classifiers. Each sees only two task families and ranks the third. Compare the list and string results with the mixed-task run. The published [digit-probe.npz](digit-probe.npz) stores only the original mixed-task classifier.
+
+### Collect another run
+
+```bash
+python digits.py --quick --file small.npz
+python digits.py --collect --file repeat.npz --train
+python digits.py --collect --bare --file repeat-bare.npz
+```
+
+The quick run uses 30 questions and has no test split. A full run evaluates 540 prompts. The normal format starts the assistant answer with `The output is ` including a trailing space. The bare format leaves the assistant response empty. The original bare CPU run used batches of 6, and the second used 15. The comparison is exploratory. Use separate filenames. Repeating the same seeded data checks reproducibility, so use fresh questions for independent validation.

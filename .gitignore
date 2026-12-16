@@ -8,3 +8,6 @@ __pycache__/
 .env
 !paired-team.npz
 !paired-dev.npz
+!digits.npz
+!digits-prefix.npz
+!digit-probe.npz
