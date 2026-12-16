@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools==84.2.1"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cascadebrake"
+version = "0.1.0"
+description = "Verify bounded choices between agents with a caller-provided check"
+readme = "INTEGRATION.md"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.urls]
+Repository = "https://github.com/samayrasahi/CascadeBrake"
+
+[tool.setuptools]
+py-modules = ["cascadebrake"]

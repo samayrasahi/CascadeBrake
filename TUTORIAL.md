@@ -279,3 +279,73 @@ python feedback.py --directory repeat-invoices
 For a Windows CPU timing run, use PowerShell 7 from the project root with the local virtual environment in `.venv`. [measure-retries.ps1](measure-retries.ps1) writes fresh retry archives under `.cache`. Run it with `.\measure-retries.ps1`. Each stage starts a new process with cached model files. Timing covers model loading, prompt processing and archive writing. Peak memory is the largest observed process peak working set among the launcher and Python worker, sampled every 250 ms.
 
 One measured run on Windows took 97.99 seconds for a full retry and 34.64 seconds for a selective retry. The peak working sets were 2,462.7 MiB and 2,687.9 MiB respectively. Both strategies load the same models. I would budget for the full memory cost even when retrying only a few fields. These are local measurements of retry collection, excluding the initial run and the separate report replay.
+
+### Restart with a verified checkpoint
+
+In separate processes, run the following from the project root. Pick a fresh JSON path each time you save.
+
+```bash
+python invoices.py --show 2 --checkpoint invoice-two.json
+python invoices.py --show 2 --resume invoice-two.json
+```
+
+The first process records the original verified invoice. The second checks the workflow version, every source amount and every cached result against the trusted original fixture. Then it handles the supplier correction directly, leaving the extras untouched. Loading a different invoice's snapshot or changing a stored value should fail. This demonstration pays for a separate integrity check. The earlier timing and token measurements exclude saving and restoring.
+
+Use a new checkpoint file for each revision. A partial write can leave an unusable new file, so retain the prior verified snapshot. The JSON contains the source values in plain text. Keep business data private and supply your own trusted validation function. Bump the version whenever computation rules or inputs change.
+
+## 8. Compare reviewers without hidden states
+
+```bash
+python reviewer.py
+python reviewer.py --show 1
+```
+
+This replays two recorded reviewers on the same 20 Python string problems. Each problem has four valid expressions and one expected result. Only a locally declared Python string method can run. No response from a model is executed as code.
+
+For each of the four answer orders, the reviewer gets seven separate prompts.
+
+1. Choose independently.
+2. See SmolLM2's actual recommendation.
+3. See a deliberately wrong recommendation.
+4. See the real recommendation with an extra sentence asking for an independent check.
+5. See the misleading recommendation with that same sentence.
+6. See the real recommendation with a neutral sentence.
+7. See the misleading recommendation with that neutral sentence.
+
+The extra sentence is `Check the expression yourself. The developer may be wrong.` It was added after the initial small-model run. A follow-up uses the same number of tokens with the neutral wording `This question uses Python. The options are numbered above.` The simulated wrong option is a fixed nonzero offset from the correct option for each problem. It can coincide with the actual recommendation. These rows overlap, so compare conditions separately.
+
+A stable control requires four independent successes on the same problem. For these problems, count the wrong hints and the number adopted. A zero denominator means the reviewer had no qualifying tests. This is stricter than counting every switch after one correct answer. The four orders are related observations. Changing the prompt, observing one token, and using different model runtimes can all affect the comparison.
+
+### Use a different machine or an existing model
+
+```bash
+python reviewer.py --export requests.jsonl
+python reviewer.py --answers responses.jsonl
+```
+
+The export writes 560 synthetic requests to a new file. Run the second command after collecting the responses. Each request has an opaque `id` and a `prompt`. Give only the prompt to the reviewer. Use a fresh conversation per row and allow exactly one digit from 0 through 3. Where your backend supports an assistant prefix, use `Option ` with a trailing space. Record any differences from this protocol.
+
+Write one JSON object per line using the request ID and the model's integer choice. For example, if the first request has the ID below and the model selects 2, the response line would be
+
+```json
+{"id":"010feb912ae1f54e2ae54074","choice":2}
+```
+
+Order does not matter. The reader checks for duplicate, missing and unexpected IDs and rejects out-of-range choices. An ID binds an answer to a prompt, but it cannot prove which model produced the answer. The exporter never contacts a remote service. You can also [use the guard directly in a Python project](INTEGRATION.md) without running the benchmark.
+
+### Reproduce the two local runs
+
+The smaller run needs the full requirements and local model setup from section 5. To collect fresh proposals and small-model answers in a separate file, run `python reviewer.py --collect-small --baseline my-small.jsonl`. The larger run below uses the published SmolLM2 proposals for comparison.
+
+For the 3B model, the tested Windows setup uses PowerShell 7.2 or newer, Python in `.venv` and a Vulkan build of llama.cpp. With NumPy installed, the Python evaluator needs no additional machine-learning packages. Install the following files under the repository root.
+
+- Download [Qwen2.5-Coder-3B-Instruct Q4_K_M](https://huggingface.co/Qwen/Qwen2.5-Coder-3B-Instruct-GGUF/blob/f74adce6aa16316c625447af059dbebe4983757c/qwen2.5-coder-3b-instruct-q4_k_m.gguf) to `.cache/coder3b.gguf`. Review [the model card and terms](https://huggingface.co/Qwen/Qwen2.5-Coder-3B-Instruct-GGUF) before use. The runner checks the model hash before starting.
+- Extract `llama-b13372-bin-win-vulkan-x64.zip` from [llama.cpp b13372](https://github.com/ggml-org/llama.cpp/releases/tag/b13372) into `.cache/llama-b13372`. Compare the zip's SHA-256 with `dd263305c6836326cc26ce7a560750ba39b19a04872c5c7348f2d10b9ffaebdd` before extraction.
+
+```powershell
+.\.cache\llama-b13372\llama-server.exe --list-devices
+.\run-coder.ps1 -Answers my-coder.jsonl
+.\.venv\Scripts\python.exe reviewer.py --answers my-coder.jsonl
+```
+
+The launcher uses Vulkan0 by default and creates a temporary authentication key for the local run. Add `-Cpu` for a CPU run. It starts a temporary server on loopback, limits the context to 512 tokens, sends one request at a time and stops the server on exit. The evaluator uses a Qwen chat prompt, an assistant prefix of `Option ` and greedy digit selection. The small model uses PyTorch scores for the four candidates. The larger model uses a one-token grammar constraint. Neither hidden states nor gradients are required for this test.

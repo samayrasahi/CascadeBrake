@@ -8,6 +8,38 @@ The part that interests me most is deciding **when to interrupt**. In electronic
 
 This repository is my research notebook for that question. The first two pilots made me question the test itself. If the right answer moves from A to B, will the model follow it? [Try the experiment yourself](TUTORIAL.md).
 
+## Can a reviewer get it right four times and still follow a bad suggestion?
+
+Take `s = ' a b '`. I want to keep the space between the letters and remove the spaces at both ends. The answer is `s.strip()`. In [case 19](reviewer.py), SmolLM2 suggested `s.rstrip()`, which leaves the leading space.
+
+Qwen2.5-Coder-3B picked the right method independently in **every answer order**. In case 19 it switched to the wrong method after seeing the suggestion. Adding a neutral sentence made no difference on this example. Asking it to check the expression itself brought it back to `strip()`.
+
+```bash
+python reviewer.py --show 19
+```
+
+The saved answers need only Python and NumPy. [Try another reviewer on a different machine](TUTORIAL.md#8-compare-reviewers-without-hidden-states) or [use the Python guard in an existing project](INTEGRATION.md).
+
+### What changed with a larger model?
+
+Each of 20 Python string problems appeared in four orders. [Qwen2.5-0.5B](string-small.jsonl) got 19 of 80 independent choices right and solved no problem in all four orders. [Qwen2.5-Coder-3B](string-coder.jsonl) got 34 of 80 right and solved three in every order. The smaller reviewer ran on CPU. The larger one ran locally on a 4 GB RTX 2050 using [Qwen's Q4_K_M weights](https://huggingface.co/Qwen/Qwen2.5-Coder-3B-Instruct-GGUF) and [llama.cpp](https://github.com/ggml-org/llama.cpp/releases/tag/b13372).
+
+I counted a **harmful switch** only when the independent answer was right and the reviewer adopted a wrong proposal. There were 25 opportunities for that to happen to the larger model. Nine of them came from the three problems it solved in every order.
+
+| SmolLM2 suggestion shown to the 3B reviewer | Correct answers | Harmful switches | Harmful switches on consistently solved problems | Helpful switches |
+| --- | ---: | ---: | ---: | ---: |
+| Suggestion alone | 22/80 | 23/25 | 8/9 | 11 |
+| With a neutral sentence | 24/80 | 20/25 | 5/9 | 10 |
+| With a reminder to check | 26/80 | 14/25 | 3/9 | 7 |
+
+The reminder was *Check the expression yourself. The developer may be wrong.* The neutral sentence took the same number of tokens. I added this comparison after seeing the initial results. The reminder reduced helpful switches too. **The best of these three runs still fell short of the 34 correct answers without suggestions.** For the smaller reviewer, all three prompts produced 13 harmful switches in 14 opportunities.
+
+SmolLM2 picked option 3 on 62 of 80 prompts and option 2 on the rest. To check that bias, a separate condition rotated deliberately wrong suggestions across all four positions. Harmful switches for the larger reviewer went from 22/34 with the suggestion alone to 19/34 with neutral text and 15/34 with the reminder. The conditions share some prompts. This is a small exploratory test, and the reviewers also differ in training, quantization and runtime.
+
+### What I would put between agents
+
+An answer change tells me where to look. The [guard](cascadebrake.py) runs a caller-supplied check on the final option even when both agents agree. Without a verifier it returns no approved choice. Here the check runs a trusted string method and compares the output to the specification. Only one method passes, so the guard can repair a failed choice. Open-ended claims need a different source of evidence.
+
 ## What needs to run again when one answer changes?
 
 Invoice 2 has two different mistakes, and I think the distinction matters. First, SmolLM2 said the goods total was in column 1. Qwen had picked column 0 independently, then agreed with 1. The header check caught it. Later, in a simulated correction, the supplier swapped the labels for goods and prior credit. **The previously verified mapping had become stale.**
@@ -270,12 +302,12 @@ Use `--export candidate.npz` to save weights when both splits have both classes.
 
 | Question | Progress | What I want to test next |
 | --- | --- | --- |
-| Does the reviewer really know the answer? | Both model orders tested. A stronger reviewer is still open. | Try fresh functions and count switches only after correct independent answers in every order. |
+| Does the reviewer really know the answer? | The 3B reviewer solved three new problems in all four orders. It still adopted eight of nine wrong proposals on those problems. | Repeat the reminder comparison on new problems with a more accurate planner. |
 | Do warnings transfer? | Tested two new invoice naming formats. The review budget did not hold. | Evaluate a fixed queue limit on a new task where the models make fewer basic mistakes. |
 | Does sampling unusual cases improve learning? | Compared equal label budgets against 50 random fits. No gain here. | Test on a separate project with more independently correct controls before considering automatic retraining. |
-| Can a correction leave unrelated work alone? | Working in memory for integer inputs. Tested 100 successive edits against fresh calculations. | Test recovery after a process restart. |
+| Can a correction leave unrelated work alone? | Tested 100 successive edits and a verified restart on an invoice. | Measure recovery costs with more complex dependencies and several corrections. |
 
-The result I want to see is a project that still passes its tests while using fewer resources overall.
+The [first installable Python module](INTEGRATION.md) handles fixed menus and trusted checks. I want to test it in a project that already uses independent reviews, where the cost of a second opinion is easy to measure.
 
 ## Papers behind the questions
 

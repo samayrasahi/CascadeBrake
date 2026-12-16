@@ -206,13 +206,44 @@ def recover(directory=Path("."), show=None):
     return results
 
 
+def restart(directory, show, path, resume):
+    """Restart the two stages in separate processes with independently checked inputs."""
+    i = show - 1
+    graph = invoice_workflow()
+    version = f"invoice-v1-{show}"
+    if not resume:
+        initial = traces("initial", directory)["review"].argmax(1).reshape(N_FILES, -1)
+        _, before, _, _ = process(i, "initial", None, initial[i], graph)
+        graph.checkpoint(path, version=version)
+        print(f"Saved invoice {show}, due {before['due']} cents")
+        return
+    names, header = layout(i)
+    old = [header.index(name) for name in names]
+    physical = row(i)
+    source = {key: int(physical[j]) for key, j in zip(FIELDS, old, strict=True)}
+    trusted = {**source, **expected(i, False)}
+    graph.restore(path, version=version, validate=lambda values: values == trusted)
+    _, after, executed, _ = process(i, "direct", old, [], graph)
+    print(f"Restored invoice {show}, due {after['due']} cents, reran {executed}")
+    return after, executed
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--directory", type=Path, default=Path("."))
-    parser.add_argument("--collect", choices=STAGES)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--collect", choices=STAGES)
+    mode.add_argument("--checkpoint", type=Path)
+    mode.add_argument("--resume", type=Path)
     parser.add_argument("--show", type=int, choices=range(1, N_FILES + 1))
     args = parser.parse_args()
-    if args.collect:
+    if args.checkpoint or args.resume:
+        if args.show is None:
+            parser.error("Choose an invoice with --show")
+        restart(
+            args.directory, args.show, args.checkpoint or args.resume, bool(args.resume)
+        )
+    elif args.collect:
         if args.show:
             parser.error("Replay separately with --show")
         record(args.collect, args.directory)
