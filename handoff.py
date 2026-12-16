@@ -45,8 +45,8 @@ def tasks():
         yield from header_tasks(header)
 
 
-def infer(texts, planner):
-    """Return top-digit scores. Only Qwen's reviewer activations are needed."""
+def infer(texts, planner, *, capture_layer=None, prefix="The output is "):
+    """Use SmolLM2 if planner is true, otherwise Qwen. Default to the CSV protocol."""
     import torch
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
@@ -84,6 +84,8 @@ def infer(texts, planner):
     if any(len(row) != 1 for row in ids) or len({row[0] for row in ids}) != 10:
         raise ValueError("Expected ten single-token digits")
     head = model.lm_head.weight.detach()[[row[0] for row in ids]]
+    if capture_layer is None:
+        capture_layer = not planner
     scores = []
     hidden = []
     lengths = []
@@ -95,7 +97,7 @@ def infer(texts, planner):
                     tokenize=False,
                     add_generation_prompt=True,
                 )
-                + "The output is "
+                + prefix
                 for q in texts[start : start + 12]
             ]
             inputs = tokenizer(
@@ -112,7 +114,7 @@ def infer(texts, planner):
 
             hook = (
                 None
-                if planner
+                if not capture_layer
                 else model.model.layers[LAYER - 1].register_forward_hook(capture)
             )
             try:

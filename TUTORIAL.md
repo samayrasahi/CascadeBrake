@@ -149,3 +149,65 @@ python handoff.py --input warehouse.csv --early --repair
 The first command benchmarks all 16 fixtures live with repair enabled. The second pauses on the first invalid plan, before Qwen loads. The third repairs invalid proposals immediately and sends only valid ones to Qwen. Every final mapping passes through the header check again. Early mode uses the header directly and skips the learned warnings.
 
 The reported prompt savings compare the planner and reviewer inputs against the same two stages without early checking. For a fresh comparison run `python handoff.py --collect --file fresh-baseline.npz` and add the first two token counts, leaving out the third diagnostic count. Output decisions are constrained to one digit. A file passing this benchmark means that all six totals match the generated source records.
+
+## 6. Learn from hidden states without labels
+
+Start with the saved runs. All three commands work with NumPy alone.
+
+```bash
+python code_handoff.py --show 55
+python code_handoff.py --file calls-smol.npz
+python novelty.py
+```
+
+Case 55 belongs to the held-out half. Compare the option numbers for the proposal, the independent answer and the final review. Work out `9 % 4` and `4 % 9`. The argument count is right either way. The output check distinguishes them.
+
+### Give the monitor just one decision
+
+Save the following as `try_novelty.py` in the project root and run `python try_novelty.py`. Neither the control answer nor the tests are needed to compute the alert.
+
+```python
+import numpy as np
+from code_handoff import load_calls
+from novelty import Novelty, learn_cutoff
+
+states = load_calls("calls-qwen.npz")["x"]
+reference = states[:48]
+groups = np.arange(48) // 4
+monitor = Novelty(reference)
+cutoff = learn_cutoff(reference, groups, quantile=0.75)
+score = monitor.score(states[54:55])[0]
+print(round(float(score), 5), round(cutoff, 5), score > cutoff)
+```
+
+1. Each row contains the last prompt token's activation after layer 12 when the reviewer has seen a suggestion. The two model widths are 896 and 960. Fit a separate monitor for each model.
+2. The monitor subtracts the reference mean, scales each vector to unit length and keeps those directions. At prediction time it averages the five smallest cosine distances. This is unsupervised nearest-neighbor learning. Neither language model changes its weights.
+3. To set a cutoff, hold out each reference function in turn and score all four of its layouts against the other 11 functions. Use the 75th percentile of those 48 distances. The monitor learns from a mixture of correct and wrong decisions. Common mistakes may look perfectly ordinary.
+4. The saved Qwen example prints `0.69594 0.53094 True`. Try the 90th percentile. Count the alerts with `(monitor.score(states[48:]) > cutoff).sum()`. Pick a threshold before looking at outcomes on a fresh evaluation set.
+
+The original cutoff flagged 16 of 48 Qwen decisions, including 12 mistakes and 5 harmful switches. SmolLM2's cutoff of 0.60175 flagged 11 of 48, including 8 mistakes and 3 harmful switches. A cutoff works one row at a time. It does not guarantee a particular queue size.
+
+The README table instead ranks a batch and reviews exactly one quarter. Ties share the remaining review slots. The combined score averages percentile ranks for novelty and uncertainty. The warehouse replay uses the first eight layouts as reference and the last eight for evaluation. The digit replay uses both hints for every question, with blocks 0 to 3 as reference and 4 to 5 for evaluation.
+
+### Stop a build and recover
+
+Use fresh filenames. Run the commands separately. The first deliberately exits with code 2 before writing a file.
+
+```bash
+python code_handoff.py --build adapters.py
+python code_handoff.py --build adapters.py --repair
+python -c "import adapters; print(adapters.call_operator_mod(9, 4))"
+```
+
+The repaired module prints `1`. The build takes the first option layout for each function, so its 24 decisions differ from the 48 used to evaluate the monitor. The builder only uses local templates and trusted functions. It never executes text supplied by an agent. A failed proposal can be replaced only when exactly one option passes both examples. The novelty alert is advisory throughout.
+
+### Collect new traces with PyTorch
+
+With the requirements installed and the same two model folders as in section 5, run these from the project root.
+
+```bash
+python code_handoff.py --collect --file repeat-qwen.npz
+python code_handoff.py --collect --reverse --file repeat-smol.npz
+```
+
+Each command runs 96 proposals, 96 independent controls and 96 reviews on CPU. The second swaps the roles. These repeat the same questions. For a new test, change the function specifications in a separate checkout and keep the original recordings with their original code.

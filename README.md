@@ -8,6 +8,44 @@ The part that interests me most is deciding **when to interrupt**. In electronic
 
 This repository is my research notebook for that question. The first two pilots made me question the test itself. If the right answer moves from A to B, will the model follow it? [Try the experiment yourself](TUTORIAL.md).
 
+## Can CascadeBrake learn anything without an answer key?
+
+The example I keep coming back to is a one-line bug. For `x = 9` and `y = 4`, Qwen chose `operator.mod(x, y)` on its own. SmolLM2 suggested `operator.mod(y, x)`. Qwen went along with it. Both calls take two arguments. One returns **1** and the other returns **4**.
+
+An unsupervised monitor flagged the second prompt as unusual. A test caught the wrong result. I wanted to know how often those two things actually line up.
+
+```bash
+python code_handoff.py --show 55
+python code_handoff.py --file calls-smol.npz
+```
+
+### What the monitor learned
+
+The two local models traded roles. One proposed a call and the other chose from the same four expressions. Each reviewer also chose independently in a separate prompt. Each of 24 Python functions appeared four times, moving the right call through every position. The models scored just the digits 0 to 3. This is a small, constrained coding task.
+
+For each reviewer, the [monitor](novelty.py) learned a reference from 48 layer 12 vectors on the first 12 functions. It scores a new vector by its average distance from five nearby examples. The monitor sees no correctness labels. On the other 12 functions, my question was how many mistakes each method could find with the same amount of review.
+
+A **harmful switch** means a correct independent answer became a wrong answer matching the suggestion. The table counts those switches in the review queue. Low confidence means a small gap between the top two scores.
+
+| Task and reviewer | Decisions | Reviews | Harmful switches available | Found by novelty | Found by low confidence | Expected at random |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| [Python calls, Qwen](calls-qwen.npz) | 48 | 12 | 13 | 4 | 1 | 3.25 |
+| [Python calls, SmolLM2](calls-smol.npz) | 48 | 12 | 11 | 3 | 2 | 2.75 |
+| Warehouse, Qwen | 48 | 12 | 8 | 3 | 8 | 2 |
+| Digits, Qwen | 120 | 30 | 14 | 3 | 9 | 3.5 |
+
+Novelty beat low confidence on the calls, but came close to random review. Counting **all** wrong calls, novelty found 9 and 8 in the two queues, exactly 17 in total against a random expectation of 17. It also flagged seven correct answers. On the earlier tasks, low confidence found more harmful switches. These comparisons include every held-out decision, even disagreements. The supervised experiments further down use different review rules.
+
+The most useful finding for me came from simply moving the options. **Each model independently kept the same option number on 16 of 24 functions** across all four orders. Qwen got one function right in all four orders. SmolLM2 got none. A correct control can be a lucky guess. The rotations are related observations, and the switches alone cannot tell me whether the reviewer understood the code.
+
+### What actually stops the bug?
+
+[The build check](code_handoff.py) verifies the function name, binds the arguments to the real signature and tests the result on two examples. Only one example appears in the prompt. Across 96 decisions in each direction, **31 Qwen calls and 19 SmolLM2 calls passed the name and signature checks but failed on behavior**.
+
+The runnable module uses the first order of each function. Both builds stopped at `math.pow`. Repair mode kept the passing calls and replaced 16 of 24 for Qwen and 21 of 24 for SmolLM2. It can do that because the menu contains exactly one passing call. Two examples cannot guarantee that arbitrary code is correct.
+
+I'd use novelty to collect unfamiliar cases for inspection. Where there's a cheap test, I'd run it every time. [Try the build, change the alert threshold and run the models](TUTORIAL.md#6-learn-from-hidden-states-without-labels).
+
 ## Two models, one warehouse import
 
 I wanted to see what actually breaks when two models agree. In [the sample CSV](warehouse.csv), the third column is `shipped` and the fifth is `ordered`. Both models pointed to the third column for orders. Accepting that choice would report **273 orders instead of 333**.
@@ -48,7 +86,7 @@ In a separate live run, checking the planner first let the importer repair 61 ba
 
 ### How the warning threshold works
 
-The detector uses **supervised learning**. Known outputs and control answers supply the labels. A positive means the reviewer was correct independently, then adopted an incorrect suggestion. This narrower target misses errors that were present from the start.
+The earlier warehouse warning system uses **supervised learning**. Known outputs and control answers supply the labels. A positive means the reviewer was correct independently, then adopted an incorrect suggestion. This narrower target misses errors that were present from the start.
 
 The [larger network](review_policy.py) has 28,738 trainable parameters. It combines a 32-unit hidden layer with the gap between the top two digit scores. The [saved settings](review-policy.npz) were fitted on the earlier digit questions before the warehouse run. Training used 116 agreements with 21 positives. A separate 32 agreements with four positives set the thresholds. Each rule tried to catch as many positives as possible while reviewing at most eight validation agreements, breaking ties in favor of fewer alerts.
 
@@ -199,9 +237,9 @@ Use `--export candidate.npz` to save weights when both splits have both classes.
 
 ## Where I want to take CascadeBrake
 
-1. **Test a different reviewer.** Switch the two roles and compare with a stronger model. Check whether the preference for column 2 follows the prompt or the planner.
+1. **Check reasoning across answer orders.** Try a stronger reviewer on fresh functions. Count how often it adopts a bad suggestion after getting the call right in every order on its own.
 2. **Improve transfer.** Train on more task families and test on new supplier formats. Track false alarms, missed mistakes and how often the review queue exceeds its budget.
-3. **Move from data imports to code changes.** Have one agent propose a function call and another implement it. Check flagged claims against the actual function signature. Compare with always checking the signature directly.
+3. **Learn from verified mistakes.** Compare training on unusual cases with training on a random sample of the same size. Use test results as labels and reserve a new project for evaluation.
 4. **Recover only the affected work.** Track which tasks depend on a disputed claim. Correct it, rerun those tasks and leave unrelated work alone. Measure passing tests, total tokens including retries, memory and elapsed time.
 
 The result I want to see is a project that still passes its tests while using fewer resources overall.
