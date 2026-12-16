@@ -8,9 +8,61 @@ The part that interests me most is deciding **when to interrupt**. In electronic
 
 This repository is my research notebook for that question. The first two pilots made me question the test itself. If the right answer moves from A to B, will the model follow it? [Try the experiment yourself](TUTORIAL.md).
 
+## Two models, one warehouse import
+
+I wanted to see what actually breaks when two models agree. In [the sample CSV](warehouse.csv), the third column is `shipped` and the fifth is `ordered`. Both models pointed to the third column for orders. Accepting that choice would report **273 orders instead of 333**.
+
+[SmolLM2-360M-Instruct](https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct) proposed a zero-based column index. [Qwen2.5-0.5B-Instruct](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct) received that exact proposal and chose an index. CascadeBrake checked the result against the header before reading any data rows. In a live run, strict mode paused the import. Repair mode corrected four mappings and released all six totals.
+
+**Try the stop and recovery.** From the repository root with NumPy installed, these commands replay the saved model decisions through the actual importer. The first command deliberately exits with code 2. The second uses the exact header to correct mistakes.
+
+```bash
+python handoff.py --supplier 1
+python handoff.py --supplier 1 --repair
+```
+
+[Run the live models, retrain the warning system or integrate the Python check](TUTORIAL.md#5-stop-a-bad-csv-handoff).
+
+### Where the mistakes came from
+
+The benchmark uses 16 synthetic supplier files with different column orders. Both models score the digits 0 through 9. The prompts ask what a Python column lookup would return. A separate Qwen run with an unknown prediction gives a control for each mapping.
+
+- Qwen got 40 of 96 mappings right in the control. With SmolLM2's suggestion it got 35 right and agreed with the proposal every time.
+- Of 61 wrong agreements, **14 were switches from a correct control**. Qwen was already wrong on the other 47. Nine suggestions corrected a control error.
+- SmolLM2 proposed column 2 on 72 of 96 mappings. These small models and this prompt make a poor importer on their own.
+
+| When to check the header | Checks | Wrong mappings corrected | Harmful switches caught | Files with all totals correct |
+| --- | ---: | ---: | ---: | ---: |
+| Never | 0 | 0 | 0/14 | 0/16 |
+| Low confidence only | 4 | 4 | 4/14 | 0/16 |
+| Larger network alert only | 96 | 61 | 14/14 | 16/16 |
+| Every mapping | 96 | 61 | 14/14 | 16/16 |
+
+The first three rows are offline comparisons on the [recorded handoffs](handoffs.npz). The network flagged **every** mapping, including all 35 correct ones. The header supplied the correction. Live imports always require a valid header mapping.
+
+### What I would use in a business workflow
+
+For a known schema I would use [the standard-library check](csv_guard.py) directly. It needs no language model. If an existing agent proposes a mapping, check it before allowing another agent to build a report. Pause when a field is missing or ambiguous. Exact matching assumes the header describes the data correctly.
+
+In a separate live run, checking the planner first let the importer repair 61 bad proposals without sending them to Qwen. It still reviewed 35 valid proposals and checked the final decisions. All 16 files passed. Model input fell from 15,168 to 10,330 tokens **(31.9% fewer)**. This counts unpadded prompt tokens using each model's tokenizer and excludes 7,520 diagnostic control tokens from the baseline. It does not measure billing, latency or savings across other projects.
+
+### How the warning threshold works
+
+The detector uses **supervised learning**. Known outputs and control answers supply the labels. A positive means the reviewer was correct independently, then adopted an incorrect suggestion. This narrower target misses errors that were present from the start.
+
+The [larger network](review_policy.py) has 28,738 trainable parameters. It combines a 32-unit hidden layer with the gap between the top two digit scores. The [saved settings](review-policy.npz) were fitted on the earlier digit questions before the warehouse run. Training used 116 agreements with 21 positives. A separate 32 agreements with four positives set the thresholds. Each rule tried to catch as many positives as possible while reviewing at most eight validation agreements, breaking ties in favor of fewer alerts.
+
+| Warning rule for agreements | Threshold | Validation alerts | Digit test alerts | Digit test switches caught |
+| --- | --- | ---: | ---: | ---: |
+| Low confidence | Top two digit scores differ by at most 0.706068 | 8/32 | 25/76 | 13/14 |
+| Larger network | Raw score at least 2.553690 | 1/32 | 1/76 | 1/14 |
+
+These cutoffs are rounded for display. Neither score is a calibrated probability. The validation budget did not carry over to new tasks. I kept both warnings advisory because the larger model missed most errors on one task and flagged everything on another.
+
+
 ## The first detector trained on harmful switches
 
-The most useful result so far is that **a simple confidence check beat the tiny model**. I want to understand why before adding more layers. [Run the training exercise](TUTORIAL.md#4-train-on-harmful-switches) or inspect the [saved weights](digit-probe.npz).
+In the first digit experiment, **a simple confidence check beat the tiny model**. This motivated testing a larger model with both signals. [Run the training exercise](TUTORIAL.md#4-train-on-harmful-switches) or inspect the [saved weights](digit-probe.npz).
 
 Here is one of the 180 questions in this experiment.
 
@@ -52,7 +104,7 @@ When I look at the results by task, **29 of the 39 harmful switches came from li
 | List indexing | 29 | 10 | 10 | 3 |
 | String indexing | 8 | 8 | 3 | 0 |
 
-This reuses the same data in different splits. The limited number of errors, especially for variables, makes it an exploratory check. The next comparison needs fresh questions. No live intervention or token savings have been measured.
+This reuses the same data in different splits. The limited number of errors, especially for variables, makes it an exploratory check. The next comparison needs fresh questions. This earlier pilot only ranked answers offline.
 
 
 ## Where the project started
@@ -75,7 +127,7 @@ That last row is what CascadeBrake should eventually flag. But there's a catch. 
 
 ## What the first two pilots found
 
-Each problem appeared three times. One prompt used `unknown` in place of a peer's answer. The other two suggested A and B. The experiment scored only those two next tokens with [Qwen2.5-0.5B-Instruct](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct). A single model received simulated suggestions. A live team of agents is a later step.
+Each problem appeared three times. One prompt used `unknown` in place of a peer's answer. The other two suggested A and B. The experiment scored only those two next tokens with [Qwen2.5-0.5B-Instruct](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct). A single model received simulated suggestions. The warehouse experiment above uses a real second model.
 
 | Pilot | Problems | Correct with unknown peer | Correct with wrong peer | Correct with right peer | Harmful switches | Helpful switches |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -147,9 +199,9 @@ Use `--export candidate.npz` to save weights when both splits have both classes.
 
 ## Where I want to take CascadeBrake
 
-1. **Test a second model.** Use fresh questions and vary the answer prefix. Check whether the same mistakes follow the prompt or the model.
-2. **Test whether hidden states add anything to confidence.** Freeze a combined ranking rule before collecting the next test set. Keep the simpler check if it performs as well.
-3. **Try a real coding handoff.** Have one agent propose a function call and another implement it. Check flagged claims against the actual function signature. Compare with always checking the signature directly.
+1. **Test a different reviewer.** Switch the two roles and compare with a stronger model. Check whether the preference for column 2 follows the prompt or the planner.
+2. **Improve transfer.** Train on more task families and test on new supplier formats. Track false alarms, missed mistakes and how often the review queue exceeds its budget.
+3. **Move from data imports to code changes.** Have one agent propose a function call and another implement it. Check flagged claims against the actual function signature. Compare with always checking the signature directly.
 4. **Recover only the affected work.** Track which tasks depend on a disputed claim. Correct it, rerun those tasks and leave unrelated work alone. Measure passing tests, total tokens including retries, memory and elapsed time.
 
 The result I want to see is a project that still passes its tests while using fewer resources overall.

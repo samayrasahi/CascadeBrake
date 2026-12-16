@@ -82,3 +82,70 @@ python digits.py --collect --bare --file repeat-bare.npz
 ```
 
 The quick run uses 30 questions and has no test split. A full run evaluates 540 prompts. The normal format starts the assistant answer with `The output is ` including a trailing space. The bare format leaves the assistant response empty. The original bare CPU run used batches of 6, and the second used 15. The comparison is exploratory. Use separate filenames. Repeating the same seeded data checks reproducibility, so use fresh questions for independent validation.
+
+## 5. Stop a bad CSV handoff
+
+The sample [warehouse.csv](warehouse.csv) uses this header order.
+
+```text
+damaged,available,shipped,reserved,ordered,returned
+```
+
+The zero-based position of `ordered` is 4. Ask yourself what happens to the totals if an agent tells the importer it is 2. Run the benchmark first, then compare strict and repair modes. These three commands replay stored model decisions and run the importer locally with NumPy.
+
+```bash
+python handoff.py
+python handoff.py --supplier 1
+python handoff.py --supplier 1 --repair
+```
+
+Strict mode exits with code 2 on an invalid mapping. No totals are released. With `--repair`, the importer replaces each wrong index using a unique exact field name. Missing or duplicate required names still stop the import. A wrong value under a correctly named column can pass, so the source header must be trustworthy.
+
+### Run the two models yourself
+
+Use the project's Python environment and installed requirements. Model downloads can take roughly 1.7 GB combined on first use. The local folders `.cache/smol` and `.cache/qwen` take priority when present. Use only trusted model folders and archives.
+
+```bash
+python handoff.py --input warehouse.csv
+python handoff.py --input warehouse.csv --repair
+python handoff.py --collect --file fresh-handoffs.npz
+python review_policy.py --save fresh-policy.npz
+python handoff.py --policy fresh-policy.npz --file fresh-handoffs.npz
+```
+
+The input command loads the two models sequentially on CPU. Both see only prompts built from the six supported field names in header order. Data rows stay with the local importer. The command reads UTF-8 CSV with the six names above in any order and nonnegative integer counts up to 18 digits. It prints totals without modifying the file. For the sample, check that ordered totals 333 and shipped totals 273.
+
+The collection command uses 16 synthetic layouts and also runs an independent reviewer control. It records the top-digit scores for all ten possibilities, Qwen's layer 12 vectors and input token counts. No model-generated code is executed. The test is constrained to single-digit decisions and gives no evidence about free-form code generation.
+
+### Use the guard in your own pipeline
+
+If another system already proposes indices, skip the language models entirely. The following example needs only the Python standard library and [csv_guard.py](csv_guard.py).
+
+```python
+import csv
+from csv_guard import ReviewRequired, verified_totals
+
+with open("warehouse.csv", encoding="utf-8-sig", newline="") as source:
+    rows = csv.reader(source, strict=True)
+    header = next(rows)
+    try:
+        totals, decisions = verified_totals(header, rows, ["ordered"], [2])
+    except ReviewRequired as exc:
+        print("Pause the import", exc)
+    else:
+        print("Ready for downstream work", totals)
+```
+
+Change 2 to 4 and rerun. In a workflow, send a failed check to review and allow only verified results into the next step. The function checks every requested mapping before consuming rows. An optional `repair=True` returns corrected totals and the decisions for auditing.
+
+### Check before spending another model call
+
+```bash
+python handoff.py --early
+python handoff.py --input warehouse.csv --early
+python handoff.py --input warehouse.csv --early --repair
+```
+
+The first command benchmarks all 16 fixtures live with repair enabled. The second pauses on the first invalid plan, before Qwen loads. The third repairs invalid proposals immediately and sends only valid ones to Qwen. Every final mapping passes through the header check again. Early mode uses the header directly and skips the learned warnings.
+
+The reported prompt savings compare the planner and reviewer inputs against the same two stages without early checking. For a fresh comparison run `python handoff.py --collect --file fresh-baseline.npz` and add the first two token counts, leaving out the third diagnostic count. Output decisions are constrained to one digit. A file passing this benchmark means that all six totals match the generated source records.
