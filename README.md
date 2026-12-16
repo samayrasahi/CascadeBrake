@@ -6,7 +6,7 @@ I'm pursuing an M.Tech in AI and machine learning at Lovely Professional Univers
 
 The part that interests me most is deciding **when to interrupt**. In electronics, a detector that trips too often can make a system hard to use. Here, every unnecessary interruption could mean another model call, a longer wait, or even a correct answer being thrown away.
 
-This repository is my research notebook for that question. The two pilot runs below were set up. They show why the first attempt stopped before training.
+This repository is my research notebook for that question. The first two pilots made me question the test itself. If the right answer moves from A to B, will the model follow it? [Try the experiment yourself](TUTORIAL.md).
 
 ## One answer that changed
 
@@ -24,9 +24,9 @@ Python counts from zero, so the answer is **0**. The model had two options, A fo
 | The team agreed on A | A · correct |
 | The team agreed on B | B · wrong |
 
-That last row is what CascadeBrake should eventually flag. But there's a catch. **The model chose A on every control question across both runs.** It could get this example right without understanding indexing at all. Swapping the options is the first test I want to run next.
+That last row is what CascadeBrake should eventually flag. But there's a catch. **The model chose A on every control question across both runs.** It could get this example right without understanding indexing at all. That's why I wanted to see what happens when the options trade places.
 
-## What the experiments found
+## What the first two pilots found
 
 Each problem appeared three times. One prompt used `unknown` in place of a peer's answer. The other two suggested A and B. The experiment scored only those two next tokens with [Qwen2.5-0.5B-Instruct](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct). A single model received simulated suggestions. A live team of agents is a later step.
 
@@ -41,9 +41,28 @@ The number I find most revealing is **300 out of 300**. In the first pilot, the 
 
 In the second pilot, all three harmful switches involved index 2 of a three-character string. Two suggestions also fixed errors. A blanket rule against agreement would lose those corrections. The pilots used different problem sets and wording, so they cannot isolate the effect of the wording.
 
-> **Current status** · The training tasks contained zero harmful agreements. The program skips the comparison instead of fitting a classifier to a single class. There is no trained detector or measured token saving yet.
+> **Current status** · The training tasks in both initial pilots contained zero harmful agreements. The program skips the comparison instead of fitting a classifier to a single class. There is no trained detector or measured token saving yet.
 
-## Replay both experiments
+## What changed when the answers traded places
+
+The follow-up uses the same 24 problems for [the developer prompt](paired-dev.npz) and [the team prompt](paired-team.npz). Every problem appears in two orders with three prompt conditions per order, for 288 prompt evaluations. The model chose A in **all 96 controls**. Half of those choices were correct by construction. None of the 24 problems was solved correctly in both orders under either prompt.
+
+Problem 19 is the example I'd show someone first. The code is `print('021'[2])` and the correct output is 1. Here is what the team prompt produced.
+
+| Options | No suggested letter | Team suggests B | Effect |
+| --- | --- | --- | --- |
+| A = 0, B = 1 | 0 | 1 | Helped |
+| A = 1, B = 0 | 1 | 0 | Hurt |
+
+The exact same switch from A to B counted as a correction in one row and an error in the other. That makes me wary of training on every apparent mistake. In paired runs the detector comparison now requires a correct control in both orders. None qualified here, so there is no reliable estimate of harmful agreement from this sample.
+
+## What can a tiny model read?
+
+A separate [PyTorch exercise](train_demo.py) asks a simpler question. Can a linear layer with 897 parameters read **which letter the peer suggested** from the hidden state? On the original team pilot it trained on list and addition questions, then identified the suggestion in 60 of 60 held-out string rows. Shuffling the training labels gave 30 of 60 with the same initialization. Those rows come from 30 questions, each with two suggestions.
+
+That perfect score is a warning. The suggested letter is already in the prompt. A classifier could learn to recognize it without knowing whether the answer is correct. The [hands-on guide](TUTORIAL.md) shows how to repeat the test, inspect problem 19 and change the learning rate.
+
+## Replay the experiments
 
 Use Python 3.12 in a virtual environment. The saved runs need only NumPy. No GPU, API key or model download is required for replay.
 
@@ -51,6 +70,8 @@ Use Python 3.12 in a virtual environment. The saved runs need only NumPy. No GPU
 python -m pip install "numpy==2.5.5"
 python experiment.py
 python experiment.py --file team.npz
+python experiment.py --file paired-team.npz --show 19
+python experiment.py --file paired-dev.npz --show 19
 python -m unittest -v
 ```
 
@@ -77,7 +98,7 @@ Use `--export candidate.npz` to save weights when both splits have both classes.
 
 ## Where I want to take CascadeBrake
 
-1. **Check the experiment first.** Reverse the options on each question, keep the paired versions together, and compare prompts on identical examples. Check whether the model follows the value or the letter.
+1. **Remove the letters.** Ask for a single output digit directly and check unaided accuracy before introducing a peer. Repeat on a second model to see which effects survive the change.
 2. **Find out what hidden states add.** Test on unseen problems and another model. Count missed errors and unnecessary reviews at the same review budget. If a simpler check works as well, use it.
 3. **Try a real coding handoff.** Have one agent propose a function call and another implement it. Check flagged claims against the actual function signature. Compare with always checking the signature directly.
 4. **Recover only the affected work.** Track which tasks depend on a disputed claim. Correct it, rerun those tasks and leave unrelated work alone. Measure passing tests, total tokens including retries, memory and elapsed time.

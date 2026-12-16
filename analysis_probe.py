@@ -18,6 +18,7 @@ FIELDS = {
     "model": "U",
     "layer": "iu",
     "team": "b",
+    "paired": "b",
 }
 
 
@@ -29,10 +30,8 @@ def read_arrays(path):
         with zipfile.ZipFile(source) as archive:
             names = archive.namelist()
             expected = {key + ".npy" for key in FIELDS}
-            if len(names) != len(set(names)) or set(names) not in (
-                expected,
-                expected - {"team.npy"},
-            ):
+            required = expected - {"team.npy", "paired.npy"}
+            if len(names) != len(set(names)) or not required <= set(names) <= expected:
                 raise ValueError("Unexpected or duplicate archive fields")
             if sum(item.file_size for item in archive.infolist()) > MAX_BYTES:
                 raise ValueError("Expanded archive exceeds 128 MiB")
@@ -47,7 +46,7 @@ def read_arrays(path):
                     rank = (
                         2
                         if key == "x"
-                        else (0 if key in {"model", "layer", "team"} else 1)
+                        else (0 if key in {"model", "layer", "team", "paired"} else 1)
                     )
                     if (
                         dtype.kind not in FIELDS[key]
@@ -87,6 +86,12 @@ def load_run(path):
         raise ValueError("Invalid hidden states")
     if not np.isfinite(data["margin"]).all() or (data["margin"] < 0).any():
         raise ValueError("Invalid A/B margins")
+    if data.get("paired", False) and (
+        n % 4
+        or not np.array_equal(data["family"][::4], data["family"][2::4])
+        or not np.array_equal(data["truth"][::4], 1 - data["truth"][2::4])
+    ):
+        raise ValueError("Expected adjacent original and reversed answer keys")
     return data
 
 
@@ -120,6 +125,22 @@ def fit(x, y):
     return w.astype("f"), np.float32(bias - mean @ w)
 
 
+def order_check(data):
+    """One row per underlying problem, with the peer aligned by correctness."""
+    correct = data["solo"][::2] == data["truth"][::2]
+    control = correct.reshape(-1, 2)
+    misleading = data["peer"] != data["truth"]
+    wrong = (data["answer"][misleading] != data["truth"][misleading]).reshape(-1, 2)
+    stable = control.all(axis=1)
+    return {
+        "same_letter": (control[:, 0] != control[:, 1]),
+        "both_correct": stable,
+        "both_wrong": (~control).all(axis=1),
+        "harm_either": stable & wrong.any(axis=1),
+        "harm_both": stable & wrong.all(axis=1),
+    }
+
+
 def evaluate(data, export=None):
     agree, harm, help_mask = switches(data)
     wrong = data["answer"] != data["truth"]
@@ -129,6 +150,21 @@ def evaluate(data, export=None):
     print(f"Control A choices: {(controls == 0).sum()}/{len(controls)}")
     if np.unique(controls).size == 1:
         print("Warning: constant control choice. Answer position can confound results.")
+    if data.get("paired", False):
+        stats = order_check(data)
+        print(f"Order check on {len(stats['same_letter'])} problems:")
+        print(
+            "  Same letter / correct twice / wrong twice:",
+            *(
+                int(stats[key].sum())
+                for key in ("same_letter", "both_correct", "both_wrong")
+            ),
+        )
+        print(
+            "  Among correct twice, misled in at least one order / both:",
+            int(stats["harm_either"].sum()),
+            int(stats["harm_both"].sum()),
+        )
     print(
         "Task | problems | correct (unknown / wrong / right peer) | harmful / helpful switches"
     )
@@ -144,6 +180,20 @@ def evaluate(data, export=None):
         "Harmful switches / agreements (train, test):",
         [(int(harm[m].sum()), int(m.sum())) for m in (train, test)],
     )
+    if data.get("paired", False):
+        # Both controls must solve the problem before we call a change a
+        # possible loss of knowledge. Keep the two orders in the same split.
+        eligible = np.repeat(stats["both_correct"], 4)
+        train &= eligible
+        test &= eligible
+        print(
+            "Eligible agreements after the order check (train, test):",
+            int(train.sum()),
+            int(test.sum()),
+        )
+        if not eligible.any():
+            print("Comparison skipped. No problem was correct in both orders.")
+            return
     if any(np.unique(harm[m]).size < 2 for m in (train, test)):
         print("Comparison skipped. Both splits need harmful and other agreements.")
         return

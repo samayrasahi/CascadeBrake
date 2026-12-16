@@ -99,3 +99,57 @@ class Tests(unittest.TestCase):
             self.assertRaisesRegex(ValueError, "exceeds"),
         ):
             load_run("team.npz")
+
+    def test_paired_generator(self):
+        from experiment import presentations
+
+        rows = list(presentations(8, paired=True))
+        self.assertEqual(len(rows), 48)
+        for first, second in zip(rows[::2], rows[1::2]):
+            self.assertEqual(first[:2], second[:2])
+            self.assertEqual(first[2], second[2][::-1])
+            self.assertEqual(first[3], 1 - second[3])
+
+    def test_order_alignment(self):
+        from analysis_probe import order_check
+
+        # Correct twice, wrong twice, constant letter, correct twice.
+        data = {
+            "truth": np.array([0, 0, 1, 1] * 4),
+            "solo": np.repeat([0, 1, 1, 0, 0, 0, 0, 1], 2),
+            "peer": np.tile([0, 1], 8),
+            "answer": np.array([0, 1, 0, 1] * 3 + [0, 0, 0, 1]),
+        }
+        stats = order_check(data)
+        self.assertEqual(stats["both_correct"].tolist(), [True, False, False, True])
+        self.assertEqual(stats["both_wrong"].sum(), 1)
+        self.assertEqual(stats["same_letter"].sum(), 1)
+        self.assertEqual(stats["harm_either"].sum(), 2)
+        self.assertEqual(stats["harm_both"].sum(), 1)
+
+    def test_paired_archives(self):
+        from analysis_probe import order_check
+        from experiment import show_problem
+
+        for name in ("paired-team.npz", "paired-dev.npz"):
+            data = load_run(name)
+            self.assertEqual(order_check(data)["same_letter"].sum(), 24)
+            with contextlib.redirect_stdout(io.StringIO()) as log:
+                show_problem(data, 19)
+                evaluate(data)
+            self.assertIn("print('021'[2])", log.getvalue())
+            self.assertIn("No problem was correct in both orders", log.getvalue())
+            with self.assertRaises(ValueError):
+                show_problem(data, 0)
+
+    def test_invalid_reversal(self):
+        import tempfile
+        from pathlib import Path
+
+        data = load_run("paired-team.npz")
+        data["truth"][2:4] = data["truth"][:2]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "bad.npz"
+            np.savez(path, **data)
+            with self.assertRaisesRegex(ValueError, "reversed"):
+                load_run(path)

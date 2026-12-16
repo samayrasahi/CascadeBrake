@@ -6,3 +6,5 @@ __pycache__/
 !team.npz
 .ruff_cache/
 .env
+!paired-team.npz
+!paired-dev.npz
