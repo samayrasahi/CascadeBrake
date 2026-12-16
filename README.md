@@ -8,6 +8,37 @@ The part that interests me most is deciding **when to interrupt**. In electronic
 
 This repository is my research notebook for that question. The first two pilots made me question the test itself. If the right answer moves from A to B, will the model follow it? [Try the experiment yourself](TUTORIAL.md).
 
+## What needs to run again when one answer changes?
+
+Invoice 2 has two different mistakes, and I think the distinction matters. First, SmolLM2 said the goods total was in column 1. Qwen had picked column 0 independently, then agreed with 1. The header check caught it. Later, in a simulated correction, the supplier swapped the labels for goods and prior credit. **The previously verified mapping had become stale.**
+
+The same two amounts, 107 and 208 cents, now play opposite roles. The amount due rises from 1,046 to 1,248 cents. Freight, tax and service fees are untouched. Why spend time calculating them again?
+
+```bash
+python invoices.py --show 2
+python feedback.py
+```
+
+[The recovery code](workflow.py) follows dependencies and keeps the last verified result if a calculation or release check fails. I compared three ways to process the same correction on 16 synthetic invoices. In each, two of eight column names traded places. Every mapping, including reused ones, passed through the header check before the workflow read any amounts.
+
+| After the correction | Mapping decisions requested from each model | Calculations rerun | Retry prompt tokens | Initial + retry prompt tokens | Reports matching a full rebuild |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [Ask again about every field](invoice-full.npz) | 128 | 80 | 25,112 | 50,224 | 16/16 |
+| [Ask only about moved fields](invoice-selective.npz) | 32 | 56 | 6,278 | 31,390 | 16/16 |
+| Resolve from the corrected header | 0 | 56 | 0 | 25,112 | 16/16 |
+
+Selective recovery used **75% fewer retry prompt tokens** and **37.5% fewer across the initial run and retry**. Two of eight columns moved by design, so the amount saved depends on the size of the correction. The counts exclude 11,936 tokens for an independent control used only in the experiment. They measure unpadded inputs, with one digit scored per decision. For these exact headers I'd use the direct check from the beginning and skip both models.
+
+### Did learning from unusual mistakes help?
+
+I also wanted to know which examples are worth labelling. The [training comparison](feedback.py) uses 72 labelled decisions from earlier digit, warehouse and Python call experiments. One approach picks examples with unusual hidden states. The other samples randomly, repeated with 50 seeds. Each fits the same linear model. The [invoice decisions](invoice-initial.npz) stay out of training and threshold selection.
+
+Of 128 mappings, 101 were wrong. Only 15 were **harmful switches**, where Qwen got the answer right independently and then adopted a wrong suggestion. With room to review 32 decisions, the novelty-trained model, every random fit and a simple confidence rule each found **just one of those 15**. A random queue of 32 would find 3.75 on average. The training comparison gave me no reason to prefer unusual examples here.
+
+The alert cutoff also failed to hold the review budget. The novelty-trained model flagged 79 decisions, including 16 correct ones, and exceeded two warnings on 14 of 16 files. Qwen chose column 1 on 91 of 128 reviews. A model can repeat a mistake so often that it looks ordinary.
+
+[Reproduce the experiment, inspect the thresholds or try the recovery code](TUTORIAL.md#7-follow-a-correction-through-an-invoice).
+
 ## Can CascadeBrake learn anything without an answer key?
 
 The example I keep coming back to is a one-line bug. For `x = 9` and `y = 4`, Qwen chose `operator.mod(x, y)` on its own. SmolLM2 suggested `operator.mod(y, x)`. Qwen went along with it. Both calls take two arguments. One returns **1** and the other returns **4**.
@@ -235,12 +266,14 @@ Use `--export candidate.npz` to save weights when both splits have both classes.
 
 </details>
 
-## Where I want to take CascadeBrake
+## Development roadmap
 
-1. **Check reasoning across answer orders.** Try a stronger reviewer on fresh functions. Count how often it adopts a bad suggestion after getting the call right in every order on its own.
-2. **Improve transfer.** Train on more task families and test on new supplier formats. Track false alarms, missed mistakes and how often the review queue exceeds its budget.
-3. **Learn from verified mistakes.** Compare training on unusual cases with training on a random sample of the same size. Use test results as labels and reserve a new project for evaluation.
-4. **Recover only the affected work.** Track which tasks depend on a disputed claim. Correct it, rerun those tasks and leave unrelated work alone. Measure passing tests, total tokens including retries, memory and elapsed time.
+| Question | Progress | What I want to test next |
+| --- | --- | --- |
+| Does the reviewer really know the answer? | Both model orders tested. A stronger reviewer is still open. | Try fresh functions and count switches only after correct independent answers in every order. |
+| Do warnings transfer? | Tested two new invoice naming formats. The review budget did not hold. | Evaluate a fixed queue limit on a new task where the models make fewer basic mistakes. |
+| Does sampling unusual cases improve learning? | Compared equal label budgets against 50 random fits. No gain here. | Test on a separate project with more independently correct controls before considering automatic retraining. |
+| Can a correction leave unrelated work alone? | Working in memory for integer inputs. Tested 100 successive edits against fresh calculations. | Test recovery after a process restart. |
 
 The result I want to see is a project that still passes its tests while using fewer resources overall.
 

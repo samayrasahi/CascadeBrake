@@ -197,9 +197,9 @@ def expected_totals(i):
     return dict(zip(FIELDS, (333 + 3 * i, 273 + 3 * i, 33, 6, 60 + 3 * i, 168)))
 
 
-def collect(path):
-    codes = list(tasks())
-    plans, scores, x, p_tokens, r_tokens = model_pair(codes)
+def collect(path, *, codes=None, controls=True):
+    codes = list(tasks()) if codes is None else list(codes)
+    plans, scores, x, p_tokens, r_tokens = model_pair(codes, controls=controls)
     n = len(codes)
     with path.open("xb") as stream:
         np.savez_compressed(
@@ -207,16 +207,21 @@ def collect(path):
             code=np.array(codes),
             planner=plans,
             review=scores[:n],
-            solo=scores[n:],
             x=x[:n],
-            tokens=np.stack((p_tokens, r_tokens[:n], r_tokens[n:]), axis=1),
+            tokens=np.stack(
+                (p_tokens, r_tokens[:n], r_tokens[n:])
+                if controls
+                else (p_tokens, r_tokens),
+                axis=1,
+            ),
+            **({"solo": scores[n:]} if controls else {}),
             model=QWEN,
             layer=LAYER,
             source=np.array([SMOL]),
         )
 
 
-def load_traces(path):
+def load_traces(path, *, codes=None, controls=True):
     from analysis_probe import read_arrays
 
     names = {
@@ -231,9 +236,13 @@ def load_traces(path):
         "source": "U",
     }
     shapes = {"planner": 10, "review": 10, "solo": 10, "tokens": 3, "x": WIDTH}
+    if not controls:
+        del names["solo"], shapes["solo"]
+        shapes["tokens"] = 2
+    expected = list(tasks()) if codes is None else list(codes)
     data = read_arrays(path, fields=names, matrices=tuple(shapes), optional=())
     if (
-        not np.array_equal(data["code"], list(tasks()))
+        not np.array_equal(data["code"], expected)
         or data["model"] != QWEN
         or not np.array_equal(data["source"], [SMOL])
         or data["layer"] != LAYER
@@ -241,8 +250,10 @@ def load_traces(path):
         raise ValueError("Unexpected models or task order")
     for key, width in shapes.items():
         a = data[key]
-        if a.shape != (N_FILES * len(FIELDS), width) or not np.isfinite(a).all():
+        if a.shape != (len(expected), width) or not np.isfinite(a).all():
             raise ValueError(f"Invalid {key}")
+    if (data["tokens"] <= 0).any():
+        raise ValueError("Expected positive token counts")
     return data
 
 

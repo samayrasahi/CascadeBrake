@@ -15,3 +15,6 @@ __pycache__/
 !review-policy.npz
 !calls-qwen.npz
 !calls-smol.npz
+!invoice-initial.npz
+!invoice-full.npz
+!invoice-selective.npz

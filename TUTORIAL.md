@@ -211,3 +211,71 @@ python code_handoff.py --collect --reverse --file repeat-smol.npz
 ```
 
 Each command runs 96 proposals, 96 independent controls and 96 reviews on CPU. The second swaps the roles. These repeat the same questions. For a new test, change the function specifications in a separate checkout and keep the original recordings with their original code.
+
+## 7. Follow a correction through an invoice
+
+From the repository root, replay the saved decisions with NumPy.
+
+```bash
+python invoices.py --show 2
+python feedback.py
+python -m unittest test_recovery
+```
+
+The first command prints the original and corrected headers, physical amounts in cents and the two models' choices. Look at `goods_total`. The independent answer was 0, the suggestion was 1 and Qwen switched to 1. The original header says 0. Later the supplier corrects the header itself. That correction comes from the fixture, outside the models.
+
+### What runs again?
+
+The importer verifies all eight mappings before reading the amount cells. A missing or duplicate required column pauses the import. In invoice 2 the goods total increases by 101 cents and the prior credit decreases by 101 cents. The balance therefore rises by 202 cents. The subtotal, credits, gross amount and balance need another calculation. The extras can be reused.
+
+Try the same mechanism without either language model. Save this in a file next to [workflow.py](workflow.py) and run it with Python.
+
+```python
+from operator import add, sub
+from workflow import Task, Workflow
+
+report = Workflow(
+    ["goods", "freight", "credit"],
+    {
+        "gross": Task(("goods", "freight"), add),
+        "due": Task(("gross", "credit"), sub),
+    },
+)
+inputs = {"goods": 500, "freight": 40, "credit": 100}
+print(report.update(inputs, validate=lambda r: r["due"] == 440))
+print(report.update({**inputs, "credit": 120}, validate=lambda r: r["due"] == 420))
+```
+
+Only `due` runs on the second update. Change the final expected value to 419 to force a rejection. In a real integration the release check should come from a trusted source. The cache lives in memory. Use deterministic, side-effect-free tasks with declared inputs. A failed validation preserves cached results and cannot undo an external action such as sending a payment.
+
+### How the training comparison works
+
+1. The three earlier Qwen projects each supply 96 decisions. The digit subset uses the first 16 questions per family with both hints. The first 24 rows per project form the novelty reference. The next 48 form the candidate pool. The last 24 set the alert cutoff. Related hints, rotations and layouts stay together across those boundaries.
+2. Select 24 candidates per project by novelty or uniformly without replacement. The experiment replays existing labels. Each fit sees only 72 selected labels. A positive requires a correct independent answer and a wrong final answer matching the suggestion. The header, generated answer key or function tests supply correctness.
+3. Fit ridge regression to the 896 layer 12 values and the gap between the top two scores. The hidden block is scaled by the square root of its width to balance the single gap feature. The 898 fitted numbers include the bias. The output is a ranking score. A simple baseline ranks by low confidence alone.
+4. For the **fixed queue**, rank all 128 new invoice decisions and review 32, sharing ties. For **individual alerts**, score each decision against the 75th percentile from the 72 unused source rows. A file with more than two alerts exceeds its local budget. The two policies answer different questions.
+
+| Method | Harmful switches in 32 reviews | All errors in 32 reviews | Individual alerts | Correct answers flagged | Harmful switches missed | Files over budget |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Low confidence | 1 | 26 | 69 | 13 | 13 | 14 |
+| Trained on unusual examples | 1 | 26 | 79 | 16 | 13 | 14 |
+| Trained on random examples, mean of 50 fits | 1 | 25.22 | 60.5 | 11.74 | 12.9 | 10.8 |
+
+An extra comparison asks the reviewer again without a suggestion. There were 37 cases where the reviewer changed its answer to match the proposal, including 36 errors. All 15 harmful switches must be in that set by definition. This costs 11,936 additional input tokens and requires checking which answer was right. The signal is unavailable to the cheaper monitors.
+
+### Repeat the model runs
+
+With the full requirements installed, create a new folder and run the three collections separately. The first includes independent controls. The retry stages send the amended headers to SmolLM2 and Qwen, without controls.
+
+```bash
+mkdir repeat-invoices
+python invoices.py --directory repeat-invoices --collect initial
+python invoices.py --directory repeat-invoices --collect full
+python invoices.py --directory repeat-invoices --collect selective
+python invoices.py --directory repeat-invoices --show 2
+python feedback.py --directory repeat-invoices
+```
+
+For a Windows CPU timing run, use PowerShell 7 from the project root with the local virtual environment in `.venv`. [measure-retries.ps1](measure-retries.ps1) writes fresh retry archives under `.cache`. Run it with `.\measure-retries.ps1`. Each stage starts a new process with cached model files. Timing covers model loading, prompt processing and archive writing. Peak memory is the largest observed process peak working set among the launcher and Python worker, sampled every 250 ms.
+
+One measured run on Windows took 97.99 seconds for a full retry and 34.64 seconds for a selective retry. The peak working sets were 2,462.7 MiB and 2,687.9 MiB respectively. Both strategies load the same models. I would budget for the full memory cost even when retrying only a few fields. These are local measurements of retry collection, excluding the initial run and the separate report replay.
